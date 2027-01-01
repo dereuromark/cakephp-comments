@@ -23,6 +23,7 @@ use Cake\ORM\Entity;
  * @property bool $is_spam
  * @property \Comments\Model\Entity\Comment|null $parent_comment
  * @property array<\Comments\Model\Entity\Comment> $child_comments
+ * @property array<\Comments\Model\Entity\Comment> $children
  */
 class Comment extends Entity {
 

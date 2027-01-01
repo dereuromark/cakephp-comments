@@ -5,6 +5,7 @@ namespace Comments\Test\TestCase\Controller\Component;
 
 use Cake\Controller\ComponentRegistry;
 use Cake\Core\Configure;
+use Cake\Datasource\Paging\PaginatedInterface;
 use Cake\Event\Event;
 use Cake\Http\Exception\BadRequestException;
 use Cake\Http\Exception\ForbiddenException;
@@ -14,7 +15,9 @@ use Cake\ORM\Entity;
 use Cake\Routing\RouteBuilder;
 use Cake\Routing\Router;
 use Cake\TestSuite\TestCase;
+use Cake\View\View;
 use Comments\Controller\Component\CommentComponent;
+use Comments\Model\Entity\Comment;
 use PHPUnit\Framework\Attributes\DataProvider;
 use TestApp\Controller\AppController;
 
@@ -157,6 +160,86 @@ class CommentComponentTest extends TestCase {
 			$this->assertSame('Posts', $comment->model);
 			$this->assertSame(1, $comment->foreign_key);
 		}
+	}
+
+	public function testThreadedCommentsIncludeAllRootsAndNestedReplies(): void {
+		$this->Controller->setRequest($this->Controller->getRequest()->withQueryParams(['limit' => 1]));
+		$this->showReplies('threaded');
+
+		$comments = $this->Controller->viewBuilder()->getVar('commentsData');
+		$this->assertNotInstanceOf(PaginatedInterface::class, $comments);
+		$roots = $comments->toList();
+		$this->assertCount(2, $roots);
+		$this->assertSame([], $roots[0]->children);
+		$this->assertReplyTree($roots[1]);
+	}
+
+	public function testTreePaginationKeepsRepliesWithTheirRoot(): void {
+		$this->Controller->setRequest($this->Controller->getRequest()->withQueryParams(['page' => 2, 'limit' => 1]));
+		$this->showReplies('tree');
+
+		$page = $this->Controller->viewBuilder()->getVar('commentsData');
+		$this->assertInstanceOf(PaginatedInterface::class, $page);
+		$this->assertSame(2, $page->totalCount());
+		$this->assertSame(2, $page->currentPage());
+		$this->assertFalse($page->hasNextPage());
+		$roots = iterator_to_array($page, false);
+		$this->assertCount(1, $roots);
+		$this->assertReplyTree($roots[0]);
+	}
+
+	public function testRequestCannotSwitchFromFlatToUnpaginatedComments(): void {
+		$this->Controller->setRequest($this->Controller->getRequest()->withQueryParams(['comment_view_type' => 'threaded']));
+		$this->assertSame('flat', $this->Component->callbackInitType());
+	}
+
+	public function testCommentsElementRendersNestedCommentsAndEscapesContent(): void {
+		$this->showReplies('tree');
+
+		$html = (new View())->element('Comments.comments', [
+			'commentsData' => $this->Controller->viewBuilder()->getVar('commentsData'),
+		]);
+
+		$this->assertSame(3, substr_count($html, '<ul>'));
+		$this->assertSame(5, substr_count($html, '<li>'));
+		$this->assertStringContainsString('Nested &lt;reply&gt;', $html);
+		$this->assertStringNotContainsString('Other model', $html);
+		$this->assertStringNotContainsString('Other record', $html);
+	}
+
+	/**
+	 * @param string $type
+	 *
+	 * @return void
+	 */
+	protected function showReplies(string $type): void {
+		$table = $this->fetchTable('Comments.Comments');
+		$scope = ['model' => 'Posts', 'foreign_key' => 1];
+		$root = $table->add($scope + ['content' => 'Second root']);
+		$reply = $table->add($scope + ['parent_id' => $root->id, 'content' => 'First reply']);
+		$table->add($scope + ['parent_id' => $reply->id, 'content' => 'Nested <reply>']);
+		$table->add($scope + ['parent_id' => $root->id, 'content' => 'Second reply']);
+		$table->add(['model' => 'Articles', 'foreign_key' => 1, 'parent_id' => $root->id, 'content' => 'Other model']);
+		$table->add(['model' => 'Posts', 'foreign_key' => 2, 'parent_id' => $reply->id, 'content' => 'Other record']);
+
+		$this->Component->setConfig('displayType', $type);
+		$this->Component->startup(new Event('Controller.startup', $this->Controller));
+		$this->Controller->set('post', $this->fetchTable('Posts')->get(1));
+		$this->Component->beforeRender(new Event('Controller.beforeRender', $this->Controller));
+
+		$this->assertSame($type, $this->Controller->viewBuilder()->getVar('commentParams')['displayType']);
+	}
+
+	/**
+	 * @param \Comments\Model\Entity\Comment $root
+	 *
+	 * @return void
+	 */
+	protected function assertReplyTree(Comment $root): void {
+		$this->assertSame('Second root', $root->content);
+		$this->assertSame(['First reply', 'Second reply'], array_column($root->children, 'content'));
+		$this->assertSame(['Nested <reply>'], array_column($root->children[0]->children, 'content'));
+		$this->assertSame([], $root->children[1]->children);
 	}
 
 	public function testAnonymousCommentIsDeniedByDefault(): void {

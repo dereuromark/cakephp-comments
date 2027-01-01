@@ -48,11 +48,45 @@ In the view template:
 
 Only POST, PUT, and PATCH requests can create a comment. Successful submissions redirect to the current route, including its passed arguments. The component accepts `comment` or `content` as the form field. A failed save leaves the page available and sets an error flash message; render flash messages in your layout. It enforces `allowAnonymous` and takes the target ID from the entity by default. Keep `useEntity` enabled; disabling it lets the component use the submitted `id`, so your application must validate access to that record.
 
-`commentsData` contains paginated comments restricted to the configured stored model identifier and record ID. Only flat display is implemented by the component. Its default query does not filter private or spam comments.
+All three display types restrict comments to the configured model identifier and record ID. The default query does not filter private or spam comments.
+
+## Display types
+
+Choose the display type in the component configuration, not in a request parameter:
+
+```php
+$this->loadComponent('Comments.Comment', [
+    'actions' => ['view'],
+    'displayType' => 'tree',
+]);
+```
+
+| Type | What `commentsData` contains | What a page counts |
+| --- | --- | --- |
+| `flat` (default) | Individual comments, including replies | Comments |
+| `tree` | Top-level comments with their complete reply trees | Top-level comments |
+| `threaded` | All threads for the record | No pagination |
+
+In both nested modes, replies are available as `$comment->children`. A leaf has an empty list. The component uses `parent_id`; no tree columns or behavior are required. In `tree` mode a long discussion stays on one page, so a page can display more comments than its limit. Use `threaded` only when loading the entire discussion is appropriate.
+
+If a parent is missing or filtered out, `tree` does not load that branch. The CakePHP `threaded` finder instead treats a visible reply whose parent is absent as a top-level comment.
+
+To render the built-in list instead of the flat loop and paginator above:
+
+```php
+<?= $this->element('Comments.comments', ['commentsData' => $commentsData]) ?>
+<?php if ($commentParams['displayType'] !== 'threaded'): ?>
+    <?= $this->Paginator->numbers() ?>
+<?php endif; ?>
+```
+
+The element escapes comment text. You can also render the same data with your own markup.
 
 ## Customize callbacks
 
-Controller methods named `callbackCommentsInitType()`, `callbackCommentsView()`, `callbackCommentsFetchDataFlat()`, and `callbackCommentsPrepareParams()` override the corresponding component callbacks. For example, add visibility restrictions in your controller:
+Controller methods named `callbackCommentsInitType()`, `callbackCommentsView()`, and `callbackCommentsPrepareParams()` override the corresponding component callbacks. The fetch callback depends on the display type: `callbackCommentsFetchDataFlat()`, `callbackCommentsFetchDataTree()`, or `callbackCommentsFetchDataThreaded()`.
+
+A flat-only visibility override does not run in nested modes. Apply your visibility rules to both roots and replies before enabling a nested mode. A component subclass can override `commentsQuery()` and add conditions to `parent::commentsQuery($options)` for all three modes. Here is a controller override for flat lists:
 
 ```php
 public function callbackCommentsFetchDataFlat(array $options): \Cake\Datasource\Paging\PaginatedInterface {
