@@ -4,12 +4,16 @@ namespace Comments\Controller\Component;
 
 use ArrayAccess;
 use BadMethodCallException;
+use Cake\Collection\Collection;
+use Cake\Collection\CollectionInterface;
 use Cake\Controller\Component;
 use Cake\Core\Configure;
 use Cake\Datasource\Paging\PaginatedInterface;
+use Cake\Datasource\ResultSetInterface;
 use Cake\Event\EventInterface;
 use Cake\Http\Exception\BadRequestException;
 use Cake\Http\Exception\ForbiddenException;
+use Cake\ORM\Query\SelectQuery;
 use Cake\Routing\Router;
 use Cake\Utility\Inflector;
 use Comments\Utility\ModelIdentifier;
@@ -33,6 +37,7 @@ class CommentComponent extends Component {
 		'allowAnonymous' => false,
 		'useEntity' => true,
 		'viewVariable' => null,
+		'displayType' => 'flat',
 	];
 
 	/**
@@ -348,7 +353,7 @@ class CommentComponent extends Component {
 	 * @return string Type of comment display
 	 */
 	public function callbackInitType() {
-		return 'flat';
+		return $this->getConfig('displayType');
 	}
 
 	/**
@@ -384,10 +389,6 @@ class CommentComponent extends Component {
 		$id = $entity->get('id');
 		$options = ['displayType' => $displayType, 'id' => $id];
 
-		// Historical fetchData{Type} routing supported `flat`, `threaded`,
-		// and `tree`, but the latter two were Cake 2-shaped wrappers that
-		// referenced columns the schema never carried. Only `flat` is
-		// supported now; any other display type fails loudly via _call().
 		$data = $this->_call('fetchData' . Inflector::camelize($displayType), [$options]);
 
 		$this->Controller->set($this->viewComments, $data);
@@ -401,13 +402,76 @@ class CommentComponent extends Component {
 	 * @return \Cake\Datasource\Paging\PaginatedInterface
 	 */
 	public function callbackFetchDataFlat(array $options): PaginatedInterface {
-		/** @var \Comments\Model\Table\CommentsTable $relation */
-		$relation = $this->Controller->fetchTable()->getAssociation('Comments')->getTarget();
+		return $this->Controller->paginate($this->commentsQuery($options));
+	}
 
-		return $this->Controller->paginate($relation->find()->where([
+	/**
+	 * Return the whole thread without pagination.
+	 *
+	 * @param array<string, mixed> $options
+	 *
+	 * @return \Cake\Datasource\ResultSetInterface
+	 */
+	public function callbackFetchDataThreaded(array $options): ResultSetInterface {
+		$query = $this->commentsQuery($options);
+
+		return $query->orderByAsc($query->getRepository()->aliasField('id'))->find('threaded')->all();
+	}
+
+	/**
+	 * Paginate roots only. Attach their descendants before Cake nests the results,
+	 * so a page boundary never separates a reply from its parent.
+	 *
+	 * @param array<string, mixed> $options
+	 *
+	 * @return \Cake\Datasource\Paging\PaginatedInterface
+	 */
+	public function callbackFetchDataTree(array $options): PaginatedInterface {
+		$query = $this->commentsQuery($options);
+		$parent = $query->getRepository()->aliasField('parent_id');
+		$query->orderByAsc($query->getRepository()->aliasField('id'));
+
+		$roots = (clone $query)->where([$parent . ' IS' => null]);
+		$roots->formatResults(function (CollectionInterface $results) use ($query, $parent) {
+			$comments = $results->indexBy('id')->toArray();
+			$ids = array_keys($comments);
+			while ($ids) {
+				$next = [];
+				// Fetch a level at a time, keeping IN lists below driver limits.
+				foreach (array_chunk($ids, 500) as $batch) {
+					$replies = (clone $query)->where([$parent . ' IN' => $batch]);
+					foreach ($replies as $reply) {
+						$id = $reply['id'];
+						if (!isset($comments[$id])) {
+							$comments[$id] = $reply;
+							$next[] = $id;
+						}
+					}
+				}
+				$ids = $next;
+			}
+
+			return new Collection($comments);
+		});
+
+		return $this->Controller->paginate($roots->find('threaded'));
+	}
+
+	/**
+	 * Scope both roots and replies to the viewed record.
+	 *
+	 * @param array<string, mixed> $options
+	 *
+	 * @return \Cake\ORM\Query\SelectQuery
+	 */
+	protected function commentsQuery(array $options): SelectQuery {
+		/** @var \Comments\Model\Table\CommentsTable $relation */
+		$relation = $this->Controller->fetchTable()->getAssociation($this->assocName)->getTarget();
+
+		return $relation->find()->where([
 			$relation->aliasField('model') => $this->modelAlias,
 			$relation->aliasField('foreign_key') => $options['id'],
-		]));
+		]);
 	}
 
 	/**

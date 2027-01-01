@@ -29,6 +29,7 @@ $this->loadComponent('Comments.Comment', [
 | `actions` | Unset | Process every action when unset; otherwise limit to the named actions. |
 | `on` | `beforeRender` | Process submitted comment data during this callback; `startup` is also supported. |
 | `viewVariable` | Derived entity name | View variable holding the entity being commented on. |
+| `displayType` | `flat` | [Comment layout](../guide/component.md#display-types): individual comments, paginated `tree` roots, or unpaginated `threaded` discussions. |
 | `useEntity` | `true` | Take the target ID from the view entity rather than submitted `id`. |
 | `userId` | Unset | Explicit server-supplied user ID, before identity and session lookup. |
 | `userModelClass` | `Users` | User model name passed when attaching the behavior. |
